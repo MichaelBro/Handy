@@ -48,7 +48,7 @@ mod ipc {
                 let handle = unsafe {
                     windows::Win32::System::Pipes::CreateNamedPipeA(
                         windows::core::s!("\\\\.\\pipe\\handy-egui-prototype"),
-                        windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(1), // PIPE_ACCESS_INBOUND
+                        windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(3), // PIPE_ACCESS_DUPLEX
                         windows::Win32::System::Pipes::NAMED_PIPE_MODE(0), // PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
                         1,
                         512,
