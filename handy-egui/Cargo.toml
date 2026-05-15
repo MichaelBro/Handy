@@ -1,0 +1,29 @@
+[package]
+name = "handy-egui"
+version = "0.1.0"
+edition = "2021"
+description = "Handy egui/eframe prototype — Phase 0 migration validation"
+license = "MIT"
+
+[[bin]]
+name = "handy-egui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", features = ["wgpu"] }
+egui = "0.31"
+egui_extras = "0.31"
+egui_plot = "0.31"
+dirs = "5"
+font-kit = "0.14"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = ["Win32_System_Pipes", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_IO"] }
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

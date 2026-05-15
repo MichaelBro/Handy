@@ -42,3 +42,7 @@ blob-report/
 
 # Nix build output
 result
+
+
+handy-egui/target
+

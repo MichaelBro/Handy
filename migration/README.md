@@ -6,7 +6,7 @@
 
 | Фаза | Файл | Недель | Статус |
 |------|------|--------|--------|
-| 0 — Прототип | [phase-0-prototype.md](phase-0-prototype.md) | 1 | ⬜ |
+| 0 — Прототип | [phase-0-prototype.md](phase-0-prototype.md) | 1 | ✅ |
 | 1 — Инфраструктура | [phase-1-infrastructure.md](phase-1-infrastructure.md) | 2–3 | ⬜ |
 | 2 — Overlay окно | [phase-2-overlay.md](phase-2-overlay.md) | 1 | ⬜ |
 | 3 — UI компоненты | [phase-3-ui-components.md](phase-3-ui-components.md) | 7–8 | ⬜ |
