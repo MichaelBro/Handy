@@ -132,7 +132,29 @@ Start-Process handy.exe -ArgumentList "--toggle-transcription"
 
 ---
 
+### TC-06: Миграция настроек с Tauri-версии
+
+> **Критично** для существующих пользователей — при обновлении настройки должны сохраняться.
+
+```
+1. Установить Tauri-версию, настроить:
+   - Выбрать модель Medium
+   - Сменить язык на Deutsch
+   - Изменить хоткей на Ctrl+Shift+Space
+   - Включить Push to Talk
+   - Добавить custom words
+2. Закрыть Tauri-версию
+3. Запустить egui-версию
+4. Ожидать: все настройки сохранены
+5. Ожидать: UI на немецком
+6. Ожидать: хоткей Ctrl+Shift+Space работает
+7. Ожидать: custom words присутствуют
+```
+
+---
+
 ## 6.3 Юнит-тесты Rust
+
 
 ```rust
 // tests/settings_store_test.rs
@@ -186,11 +208,13 @@ cargo install cargo-wix
 cargo wix --no-build --nocapture
 ```
 
-Или использовать `cargo-bundle`:
+Подпись (Authenticode):
 
-```bash
-cargo install cargo-bundle
-cargo bundle --release
+```powershell
+# Authenticode подпись для Windows
+signtool sign /f certificate.pfx /p <password> /tr http://timestamp.digicert.com /td sha256 /fd sha256 handy.exe
+# Или через Azure SignTool для CI:
+azuresigntool sign -kvu <vault-uri> -kvi <client-id> -kvs <secret> -kvc <cert-name> -tr http://timestamp.digicert.com handy.exe
 ```
 
 ### macOS — .app bundle + DMG

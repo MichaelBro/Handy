@@ -5,6 +5,8 @@
 
 **Зависит от:** Фаза 1 (инфраструктура готова)
 
+> **Внимание:** текущий `overlay.rs` — 14 KB и содержит multi-monitor позиционирование, drag-поддержку, платформенные window flags и анимации. Перенос потребует аккуратной декомпозиции.
+
 ---
 
 ## Текущая реализация (Tauri)
@@ -55,6 +57,7 @@ impl RecordingOverlay {
                 .with_transparent(true)
                 .with_always_on_top()
                 .with_mouse_passthrough(true)   // клики проходят сквозь overlay
+                                                // ВНИМАНИЕ: не работает на Wayland
                 .with_inner_size([172.0, 36.0])
                 .with_position(self.position)
                 .with_resizable(false)
@@ -158,8 +161,8 @@ pub fn calculate_position(ctx: &egui::Context, position: OverlayPosition) -> Pos
 }
 ```
 
-> **Проблема:** `ctx.input().screen_rect()` возвращает размер основного окна, не монитора.  
-> **Решение:** использовать `frame.info().window_info` или хранить размер монитора отдельно.
+> **Проблема:** `ctx.input(|i| i.screen_rect())` возвращает rect самого viewport, не монитора.  
+> **Решение:** `frame.info().window_info` — **устарел** в eframe 0.31. Нужно использовать `raw-window-handle` + `winit::monitor::MonitorHandle` для получения размеров монитора, либо хранить размер монитора при инициализации.
 
 ---
 
@@ -205,7 +208,24 @@ fn force_topmost(hwnd: windows::Win32::Foundation::HWND) {
 
 **Варианты:**
 
-**Вариант A (Рекомендован):** Отдельный `eframe::run_native` в дочернем процессе
+**Вариант A:** `objc2` — вызвать NSPanel напрямую **(Рекомендован)**
+
+```toml
+objc2            = "0.5"
+objc2-app-kit    = "0.2"
+```
+
+```rust
+#[cfg(target_os = "macos")]
+fn promote_to_nspanel(ns_window: *mut objc2::runtime::AnyObject) {
+    // Установить window level на floating panel
+    // NSFloatingWindowLevel = 3
+}
+```
+
+**Вариант B:** Отдельный `eframe::run_native` в дочернем процессе
+
+> **Проблема:** требует IPC для передачи mic levels, два бинаря в пакете, задержка запуска overlay.
 
 ```rust
 // При запуске overlay:
@@ -220,21 +240,6 @@ std::process::Command::new(std::env::current_exe().unwrap())
 ```rust
 if args.overlay_mode.is_some() {
     return run_overlay_process();
-}
-```
-
-**Вариант B:** `objc2` — вызвать NSPanel напрямую
-
-```toml
-objc2            = "0.5"
-objc2-app-kit    = "0.2"
-```
-
-```rust
-#[cfg(target_os = "macos")]
-fn promote_to_nspanel(ns_window: *mut objc2::runtime::AnyObject) {
-    // Установить window level на floating panel
-    // NSFloatingWindowLevel = 3
 }
 ```
 

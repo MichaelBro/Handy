@@ -1,6 +1,6 @@
 # Фаза 5 — Удаление Tauri
 
-**Срок:** 1 неделя  
+**Срок:** 1.5–2 недели  
 **Цель:** удалить весь Tauri/JS слой из проекта, оставив только Rust-бинарь на eframe.
 
 **Зависит от:** Фазы 0–4 полностью завершены и протестированы.
@@ -71,6 +71,11 @@ serde_json       = "1"
 single-instance  = "0.3"
 auto-launch      = "0.5"
 self-update      = "0.41"
+arboard          = "3"       # замена tauri-plugin-clipboard-manager
+rfd              = "0.15"    # замена tauri-plugin-dialog
+open             = "5"       # замена tauri-plugin-opener
+env_logger       = "0.11"    # замена tauri-plugin-log
+image            = "0.25"    # загрузка иконок для трея
 
 # Оставить без изменений:
 whisper-rs       = { ... }
@@ -82,6 +87,8 @@ rodio            = { ... }
 serde            = { ... }
 tokio            = { ... }
 log              = { ... }
+
+# УДАЛИТЬ секцию [patch.crates-io] (patched Tauri internals)
 ```
 
 ---
@@ -99,12 +106,20 @@ src-tauri/src/
 │   └── transcription.rs
 ├── lib.rs             ← УДАЛИТЬ (Tauri builder)
 ├── tray.rs            ← ЗАМЕНИТЬ на src-egui/src/tray.rs
+├── tray_i18n.rs       ← МИГРИРОВАТЬ локализованные меню в новый tray.rs
 ├── overlay.rs         ← ЗАМЕНИТЬ на src-egui/src/overlay.rs
-├── settings.rs        ← ОСТАВИТЬ и убрать tauri-зависимости
+├── settings.rs        ← ОСТАВИТЬ и убрать tauri/specta зависимости (32 KB!)
 ├── managers/          ← ОСТАВИТЬ полностью
 ├── audio_toolkit/     ← ОСТАВИТЬ полностью
-├── shortcut/          ← ОСТАВИТЬ (убрать tauri::AppHandle)
-├── clipboard.rs       ← ОСТАВИТЬ (убрать tauri-зависимости)
+├── shortcut/          ← РЕФАКТОРИНГ (удалить tauri_impl.rs, адаптировать handy_keys.rs 20KB)
+├── clipboard.rs       ← РЕФАКТОРИНГ (23 KB, заменить tauri-plugin-clipboard на arboard)
+├── actions.rs         ← РЕФАКТОРИНГ (28 KB! убрать AppHandle, интегрировать через каналы)
+├── transcription_coordinator.rs ← РЕФАКТОРИНГ (7 KB, адаптировать под каналы)
+├── input.rs           ← РЕФАКТОРИНГ (5 KB, убрать AppHandle)
+├── llm_client.rs      ← ОСТАВИТЬ (нет Tauri-зависимостей, 8 KB)
+├── audio_feedback.rs  ← ОСТАВИТЬ (5 KB)
+├── apple_intelligence.rs ← ОСТАВИТЬ (macOS only)
+├── portable.rs        ← РЕФАКТОРИНГ (6 KB, адаптировать пути)
 ├── cli.rs             ← ОСТАВИТЬ (убрать tauri::AppHandle)
 ├── signal_handle.rs   ← АДАПТИРОВАТЬ под каналы
 └── utils.rs           ← ЧАСТИЧНО (убрать Tauri tray utils)
@@ -128,6 +143,9 @@ pub enum AppEvent {
     ModelStateChanged(ModelState),
     MicLevels(Vec<f32>),
     HistoryUpdated,
+    DownloadProgress(String, f32),   // model_id, progress 0.0..1.0
+    ShortcutTriggered(String),       // shortcut_id
+    SettingsChanged,
     Error(AppError),
 }
 

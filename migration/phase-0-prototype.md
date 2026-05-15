@@ -7,16 +7,54 @@
 
 ## Задачи
 
-### 0.1 Добавить eframe как второй binary target
+### 0.1 Определить структуру workspace
 
-Создать `src-egui/main.rs` рядом с `src-tauri/`, не трогая существующий код:
+> **Важно:** это решение влияет на все последующие фазы — как `managers/`, `audio_toolkit/` и другие модули будут расшариваться между Tauri и egui во время переходного периода.
 
+Текущий `Cargo.toml` расположен в `src-tauri/Cargo.toml`. Нужно решить структуру:
+
+**Вариант A (рекомендован) — Cargo workspace:**
+```
+Handy/
+├── Cargo.toml              # [workspace] members = ["handy-core", "handy-tauri", "handy-egui"]
+├── handy-core/             # managers/, audio_toolkit/, settings (без Tauri)
+│   ├── Cargo.toml
+│   └── src/
+├── handy-tauri/            # текущий src-tauri/ (зависит от handy-core)
+│   ├── Cargo.toml
+│   └── src/
+└── handy-egui/             # новый egui frontend (зависит от handy-core)
+    ├── Cargo.toml
+    └── src/
+```
+
+**Вариант B — Feature flags в одном crate:**
 ```toml
-# Cargo.toml — добавить секцию
+# src-tauri/Cargo.toml
+[features]
+tauri-backend = ["tauri", "tauri-plugin-store", "specta"]
+egui-backend  = ["eframe", "egui_extras"]
+```
+
+**Вариант C (минимальный) — отдельный binary target:**
+```toml
+# src-tauri/Cargo.toml — добавить секцию
 [[bin]]
 name    = "handy-egui"
 path    = "src-egui/main.rs"
+```
 
+- [ ] Принять решение по структуре и зафиксировать
+- [ ] Создать минимальную структуру для выбранного варианта
+
+---
+
+### 0.2 Добавить eframe как второй binary target
+
+Создать `src-egui/main.rs` (или `handy-egui/src/main.rs` при workspace), не трогая существующий код:
+
+```toml
+# Зависимости egui-бинаря
 [dependencies]
 eframe     = { version = "0.31", features = ["wgpu"] }
 egui_extras = "0.31"
@@ -132,7 +170,7 @@ ctx.set_style(style);
 
 ---
 
-### 0.5 Проверить рендеринг на всех платформах
+### 0.6 Проверить рендеринг на всех платформах
 
 | Платформа | Бэкенд | Статус |
 |-----------|--------|--------|
@@ -150,7 +188,36 @@ sudo apt-get install -y libclang-dev libgtk-3-dev libxcb-render0-dev \
 
 ---
 
-### 0.6 Go / No-Go решение
+### 0.7 Прототип single-instance IPC
+
+Single-instance IPC — высокорисковый элемент, от которого зависят CLI флаги (`--toggle-transcription`, `--cancel`). Нужно проверить на прототипе:
+
+```rust
+// Прототип: named pipe на Windows, Unix socket на macOS/Linux
+#[cfg(windows)]
+fn ipc_prototype() {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    // Проверить: named pipe "\\\\?\\pipe\\handy-ipc"
+    // Отправить аргументы из второго экземпляра в первый
+}
+
+#[cfg(unix)]
+fn ipc_prototype() {
+    // Проверить: Unix socket в runtime dir
+    let sock_path = dirs::runtime_dir()
+        .unwrap_or_else(|| std::env::temp_dir())
+        .join("handy.sock");
+}
+```
+
+- [ ] Второй экземпляр может передать аргументы первому
+- [ ] Первый экземпляр обрабатывает полученные аргументы
+- [ ] Работает на Windows и macOS
+
+---
+
+### 0.8 Go / No-Go решение
 
 **Критерии для Go:**
 - [ ] Компилируется на всех трёх платформах без ошибок
@@ -158,6 +225,8 @@ sudo apt-get install -y libclang-dev libgtk-3-dev libxcb-render0-dev \
 - [ ] Кастомный шрифт работает
 - [ ] HiDPI не ломает пропорции
 - [ ] FPS в debug-сборке ≥ 30 при взаимодействии
+- [ ] Single-instance IPC прототип работает
+- [ ] Структура workspace определена
 
 **Если No-Go** — рассмотреть Slint или Iced как альтернативы.
 
@@ -165,8 +234,10 @@ sudo apt-get install -y libclang-dev libgtk-3-dev libxcb-render0-dev \
 
 ## Определение готовности (DoD)
 
+- [ ] Структура workspace определена и зафиксирована
 - [ ] `cargo run --bin handy-egui` запускается на Windows, macOS, Linux
 - [ ] Нет panic в runtime
 - [ ] Шрифт подключён, читаемый
 - [ ] Светлая/тёмная тема работают
+- [ ] Single-instance IPC прототип подтверждён
 - [ ] Принято Go/No-Go решение и зафиксировано в `migration/README.md`

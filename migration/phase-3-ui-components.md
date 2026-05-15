@@ -1,6 +1,6 @@
 # Фаза 3 — UI компоненты
 
-**Срок:** 5–6 недель  
+**Срок:** 7–8 недель  
 **Цель:** реализовать все 7 разделов настроек + Sidebar + Footer на egui, полностью заменив React-компоненты.
 
 **Зависит от:** Фаза 1 (инфраструктура), Фаза 2 (overlay)
@@ -23,6 +23,7 @@ pub struct HandyApp {
     audio_manager:       Arc<AudioRecordingManager>,
     transcription_mgr:   Arc<TranscriptionManager>,
     history_manager:     Arc<HistoryManager>,
+    shortcut_manager:    Arc<ShortcutManager>,
 
     // Overlay
     overlay:   RecordingOverlay,
@@ -31,9 +32,18 @@ pub struct HandyApp {
     // Tray
     tray: AppTray,
 
+    // Канал событий от managers
+    event_rx: Receiver<AppEvent>,
+
     // Async операции
     download_promise: Option<poll_promise::Promise<Result<(), String>>>,
     download_progress: f32,
+    download_rx: Option<Receiver<f32>>,
+
+    // UI state
+    last_mic_levels: Option<Vec<f32>>,
+    onboarding_selected_model: Option<String>,
+    available_update: Option<self_update::update::Release>,
 }
 
 impl eframe::App for HandyApp {
@@ -75,15 +85,16 @@ impl Section {
         ]
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label_key(self) -> &'static str {
+        // Возвращаем i18n ключ, не хардкод
         match self {
-            Section::General     => "General",
-            Section::Audio       => "Audio",
-            Section::Model       => "Model",
-            Section::Shortcuts   => "Shortcuts",
-            Section::History     => "History",
-            Section::PostProcess => "Post-Process",
-            Section::Advanced    => "Advanced",
+            Section::General     => "sidebar.general",
+            Section::Audio       => "sidebar.audio",
+            Section::Model       => "sidebar.model",
+            Section::Shortcuts   => "sidebar.shortcuts",
+            Section::History     => "sidebar.history",
+            Section::PostProcess => "sidebar.postProcess",
+            Section::Advanced    => "sidebar.advanced",
         }
     }
 
@@ -110,7 +121,7 @@ fn render_main(&mut self, ctx: &egui::Context) {
             ui.add_space(8.0);
             for &section in Section::all() {
                 let selected = self.active_section == section;
-                let label = format!("{} {}", section.icon(), section.label());
+                let label = format!("{} {}", section.icon(), t!(section.label_key()));
 
                 let btn = ui.add_sized(
                     [ui.available_width(), 32.0],
@@ -228,6 +239,8 @@ fn render_general(&mut self, ui: &mut egui::Ui) {
 ```
 
 **Вспомогательные виджеты:**
+
+> **Внимание (borrow checker):** `on_change` принимает `FnOnce(bool)`, но замыкание может захватить `&mut self`, который уже заимствован `ui`. Решение: `row_toggle` возвращает `bool` (изменилось ли), вызывающий код сам выполняет действие после.
 
 ```rust
 fn row_toggle(
@@ -567,7 +580,11 @@ fn render_history(&mut self, ui: &mut egui::Ui) {
                     });
                     row.col(|ui| {
                         if ui.small_button("📋").clicked() {
-                            ui.ctx().copy_text(entry.transcription.clone());
+                            // ВНИМАНИЕ: ctx.copy_text() не существует.
+                            // Использовать arboard:
+                            if let Ok(mut cb) = arboard::Clipboard::new() {
+                                let _ = cb.set_text(entry.transcription.clone());
+                            }
                         }
                         if ui.small_button("🗑").clicked() {
                             self.history_manager.delete_entry(entry.id);

@@ -160,14 +160,26 @@ impl AppTray {
             .build()
             .unwrap();
 
-        // Слушаем события трея в отдельном потоке
+        // Слушаем события меню (не TrayIconEvent!) в отдельном потоке
         let tx_clone = tx.clone();
+        let settings_id = settings_item.id().clone();
+        let copy_id     = copy_item.id().clone();
+        let quit_id     = quit_item.id().clone();
+
         std::thread::spawn(move || {
-            let receiver = TrayIconEvent::receiver();
+            let receiver = muda::MenuEvent::receiver();
             loop {
                 if let Ok(event) = receiver.recv() {
-                    // Матчим по id пункта меню
-                    let _ = tx_clone.send(TrayAction::ShowSettings);
+                    let action = if event.id == settings_id {
+                        TrayAction::ShowSettings
+                    } else if event.id == copy_id {
+                        TrayAction::CopyLastTranscript
+                    } else if event.id == quit_id {
+                        TrayAction::Quit
+                    } else {
+                        continue;
+                    };
+                    let _ = tx_clone.send(action);
                 }
             }
         });
@@ -181,12 +193,15 @@ impl AppTray {
 
 ```rust
 // В HandyApp::update() — опрашиваем канал каждый кадр
-fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
     while let Ok(action) = self.tray.rx.try_recv() {
         match action {
-            TrayAction::ShowSettings    => frame.set_visible(true),
+            TrayAction::ShowSettings => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             TrayAction::CopyLastTranscript => self.copy_last_transcript(),
-            TrayAction::Quit           => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            TrayAction::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
     // ... рендер UI
@@ -240,7 +255,9 @@ src-egui/
 
 Перенести из `src/i18n/locales/*/translation.json` → `src-egui/locales/*.json`.
 
-Текущий формат i18next (вложенный JSON) совместим с rust-i18n.
+Всего **20 локалей**: ar, bg, cs, de, en, es, fr, he, it, ja, ko, pl, pt, ru, sv, tr, uk, vi, zh, zh-TW.
+
+> **Внимание:** i18next (текущий) поддерживает вложенный JSON, плюрализацию (`_one`, `_other`), интерполяцию (`{{value}}`). `rust-i18n` обрабатывает это иначе — нужно проверить совместимость на конкретных ключах (особенно плюрализация в ru, de, ar).
 
 ### Инициализация
 
@@ -277,18 +294,21 @@ fn change_language(&mut self, lang: &str) {
 ```
 
 **Задачи:**
-- [ ] Перенести все JSON файлы локализации
-- [ ] Заменить i18next ключи на rust-i18n формат (проверить совместимость)
-- [ ] RTL поддержка для арабского/иврита (`ctx.set_style` → `text_cursor` direction)
+- [ ] Перенести все 20 JSON файлов локализации
+- [ ] Проверить совместимость i18next → rust-i18n (плюрализация, интерполяция)
+- [ ] Конвертировать плюрализацию i18next (`_one`/`_other`) в формат rust-i18n
+- [ ] RTL поддержка для арабского/иврита (`ctx.set_style` → `text_cursor` direction) — egui RTL ограничен, задокументировать лимиты
 - [ ] Тест: смена языка без перезапуска приложения
 
 ---
 
-## 1.4 Single Instance
+### 1.4 Single Instance + IPC
 
 ```toml
 single-instance = "0.3"
 ```
+
+> **Важно:** `single-instance` 0.3 только предоставляет lock, но **не** межпроцессную коммуникацию. Для передачи CLI аргументов (`--toggle-transcription`, `--cancel`) нужен отдельный IPC канал.
 
 ```rust
 // main.rs — самое начало
@@ -297,28 +317,68 @@ fn main() -> eframe::Result {
         .expect("Failed to create single instance lock");
 
     if !_instance.is_single() {
-        // Другой экземпляр уже запущен — сигнализируем ему показать окно
-        // и выходим
-        notify_running_instance();
+        // Другой экземпляр уже запущен — передать аргументы через IPC
+        send_args_to_running_instance();
         return Ok(());
     }
-    // ... запуск приложения
+
+    // Запустить IPC listener в отдельном потоке
+    let (ipc_tx, ipc_rx) = std::sync::mpsc::channel();
+    start_ipc_listener(ipc_tx);
+
+    // ... запуск приложения с ipc_rx
+}
+```
+
+#### IPC через named pipe (Windows) / Unix socket (macOS/Linux)
+
+```rust
+#[cfg(windows)]
+mod ipc {
+    use std::io::{Read, Write, BufRead, BufReader};
+    const PIPE_NAME: &str = r"\\.\pipe\handy-ipc";
+
+    pub fn start_listener(tx: Sender<Vec<String>>) {
+        std::thread::spawn(move || {
+            loop {
+                // Создать named pipe, ждать подключения
+                // Прочитать аргументы, отправить в tx
+            }
+        });
+    }
+
+    pub fn send_args(args: &[String]) {
+        // Подключиться к named pipe, отправить аргументы
+    }
 }
 
-fn notify_running_instance() {
-    // Простейший вариант — named pipe или файл-сигнал
-    // Аналог tauri_plugin_single_instance
-    #[cfg(windows)]
-    {
-        // Отправить WM_USER сообщение через FindWindow
+#[cfg(unix)]
+mod ipc {
+    const SOCK_PATH: &str = "/tmp/handy.sock";
+
+    pub fn start_listener(tx: Sender<Vec<String>>) {
+        let _ = std::fs::remove_file(SOCK_PATH);
+        let listener = std::os::unix::net::UnixListener::bind(SOCK_PATH).unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                // Прочитать аргументы, отправить в tx
+            }
+        });
+    }
+
+    pub fn send_args(args: &[String]) {
+        let mut stream = std::os::unix::net::UnixStream::connect(SOCK_PATH).unwrap();
+        // Отправить аргументы
     }
 }
 ```
 
 **Задачи:**
 - [ ] Реализовать single-instance lock
-- [ ] При повторном запуске — показать окно существующего процесса
-- [ ] CLI флаги (`--toggle-transcription`, `--cancel`) через single-instance канал
+- [ ] Реализовать IPC через named pipe (Windows) / Unix socket (macOS/Linux)
+- [ ] При повторном запуске — передать аргументы и показать окно существующего процесса
+- [ ] CLI флаги (`--toggle-transcription`, `--cancel`) через IPC канал
+- [ ] Тесты: параллельный запуск двух экземпляров
 
 ---
 
@@ -353,6 +413,37 @@ fn set_autostart(enabled: bool) {
 
 ---
 
+## 1.6 Логирование (замена tauri-plugin-log)
+
+Текущее приложение использует `tauri-plugin-log`. Нужна замена:
+
+```toml
+# Зависимости
+env_logger = "0.11"
+log = "0.4"           # уже есть
+```
+
+```rust
+// main.rs — инициализация
+fn main() -> eframe::Result {
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Info)
+        .parse_default_env()       // RUST_LOG переменная окружения
+        .format_timestamp_secs()
+        .init();
+
+    log::info!("Handy v{} starting", env!("CARGO_PKG_VERSION"));
+    // ...
+}
+```
+
+**Задачи:**
+- [ ] Настроить `env_logger` с записью в файл (для debug диагностики)
+- [ ] Уровень по умолчанию: Info, Debug через `--debug` CLI флаг
+- [ ] Ротация логов (или использовать `tracing-appender` вместо `env_logger`)
+
+---
+
 ## Определение готовности (DoD)
 
 - [ ] `SettingsStore` загружает/сохраняет настройки без Tauri
@@ -362,4 +453,6 @@ fn set_autostart(enabled: bool) {
 - [ ] Строки UI переводятся через `t!()` макрос
 - [ ] Смена языка работает без перезапуска
 - [ ] Второй запуск приложения поднимает окно первого экземпляра
+- [ ] CLI аргументы передаются через IPC при повторном запуске
 - [ ] Autostart включается/выключается корректно
+- [ ] Логирование работает в файл и stdout

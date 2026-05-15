@@ -79,6 +79,19 @@ fn needs_permissions() -> bool {
 }
 ```
 
+> **Реализация permission-проверок без Tauri:**
+>
+> Текущие функции `check_accessibility()`, `check_microphone()`, `get_windows_microphone_status()` живут в `tauri-plugin-macos-permissions`. Их нужно реализовать напрямую:
+>
+> - **macOS Accessibility:** вызов `AXIsProcessTrusted()` через `objc2` / `core-foundation`
+> - **macOS Microphone:** `AVCaptureDevice::authorizationStatus(for: .audio)` через `objc2`
+> - **Windows Microphone:** вызов `Windows.Devices.Enumeration.DeviceAccessInformation` через `windows-rs`
+> - **`open_accessibility_settings()`:** `open::that("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")`
+> - **`open_microphone_settings()`:** `open::that("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")`
+> - **Windows Privacy:** `open::that("ms-settings:privacy-microphone")`
+
+
+
 ---
 
 ## 4.3 Экран разрешений
