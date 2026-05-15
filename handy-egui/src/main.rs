@@ -157,6 +157,76 @@ mod ipc {
     }
 }
 
+// ── Font Fallbacks ─────────────────────────────────────────────────
+fn load_fallback_fonts(fonts: &mut egui::FontDefinitions) {
+    use font_kit::family_name::FamilyName;
+    use font_kit::properties::Properties;
+    use font_kit::source::SystemSource;
+
+    let source = SystemSource::new();
+    let prop = Properties::new();
+
+    let fallbacks = [
+        // Emoji
+        (
+            "emoji_fallback",
+            &[
+                FamilyName::Title("Segoe UI Emoji".into()),
+                FamilyName::Title("Apple Color Emoji".into()),
+                FamilyName::Title("Noto Color Emoji".into()),
+            ][..],
+        ),
+        // Japanese
+        (
+            "cjk_fallback",
+            &[
+                FamilyName::Title("Meiryo".into()),
+                FamilyName::Title("Yu Gothic".into()),
+                FamilyName::Title("Hiragino Sans".into()),
+                FamilyName::Title("Noto Sans CJK JP".into()),
+            ][..],
+        ),
+        // Arabic
+        (
+            "arabic_fallback",
+            &[
+                FamilyName::Title("Segoe UI".into()),
+                FamilyName::Title("Geeza Pro".into()),
+                FamilyName::Title("Noto Sans Arabic".into()),
+            ][..],
+        ),
+    ];
+
+    for (name, families) in fallbacks {
+        if let Ok(handle) = source.select_best_match(families, &prop) {
+            match handle {
+                font_kit::handle::Handle::Path { path, font_index } => {
+                    if let Ok(bytes) = std::fs::read(path) {
+                        let mut font_data = egui::FontData::from_owned(bytes);
+                        font_data.index = font_index;
+                        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(font_data));
+                        fonts
+                            .families
+                            .entry(egui::FontFamily::Proportional)
+                            .or_default()
+                            .push(name.to_owned());
+                    }
+                }
+                font_kit::handle::Handle::Memory { bytes, font_index } => {
+                    let mut font_data = egui::FontData::from_owned((*bytes).clone());
+                    font_data.index = font_index;
+                    fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(font_data));
+                    fonts
+                        .families
+                        .entry(egui::FontFamily::Proportional)
+                        .or_default()
+                        .push(name.to_owned());
+                }
+            }
+        }
+    }
+}
+
 // ── App State ──────────────────────────────────────────────────────
 struct ProtoApp {
     dark_mode: bool,
@@ -182,6 +252,9 @@ impl ProtoApp {
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, "Inter".to_owned());
+            
+        load_fallback_fonts(&mut fonts);
+        
         cc.egui_ctx.set_fonts(fonts);
 
         // Start with dark theme
