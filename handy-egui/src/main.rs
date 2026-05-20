@@ -68,12 +68,8 @@ mod ipc {
                 };
 
                 // Wait for client
-                let connected = unsafe {
-                    windows::Win32::System::Pipes::ConnectNamedPipe(
-                        handle,
-                        None,
-                    )
-                };
+                let connected =
+                    unsafe { windows::Win32::System::Pipes::ConnectNamedPipe(handle, None) };
 
                 if let Err(err) = connected {
                     // ERROR_PIPE_CONNECTED is OK (535)
@@ -204,7 +200,9 @@ fn load_fallback_fonts(fonts: &mut egui::FontDefinitions) {
                     if let Ok(bytes) = std::fs::read(path) {
                         let mut font_data = egui::FontData::from_owned(bytes);
                         font_data.index = font_index;
-                        fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(font_data));
+                        fonts
+                            .font_data
+                            .insert(name.to_owned(), std::sync::Arc::new(font_data));
                         fonts
                             .families
                             .entry(egui::FontFamily::Proportional)
@@ -215,7 +213,9 @@ fn load_fallback_fonts(fonts: &mut egui::FontDefinitions) {
                 font_kit::handle::Handle::Memory { bytes, font_index } => {
                     let mut font_data = egui::FontData::from_owned((*bytes).clone());
                     font_data.index = font_index;
-                    fonts.font_data.insert(name.to_owned(), std::sync::Arc::new(font_data));
+                    fonts
+                        .font_data
+                        .insert(name.to_owned(), std::sync::Arc::new(font_data));
                     fonts
                         .families
                         .entry(egui::FontFamily::Proportional)
@@ -252,9 +252,9 @@ impl ProtoApp {
             .entry(egui::FontFamily::Proportional)
             .or_default()
             .insert(0, "Inter".to_owned());
-            
+
         load_fallback_fonts(&mut fonts);
-        
+
         cc.egui_ctx.set_fonts(fonts);
 
         // Start with dark theme
@@ -325,7 +325,11 @@ impl eframe::App for ProtoApp {
             ui.horizontal(|ui| {
                 ui.heading("Handy — egui prototype");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let theme_label = if self.dark_mode { "☀ Light" } else { "🌙 Dark" };
+                    let theme_label = if self.dark_mode {
+                        "☀ Light"
+                    } else {
+                        "🌙 Dark"
+                    };
                     if ui.button(theme_label).clicked() {
                         self.dark_mode = !self.dark_mode;
                     }
@@ -339,11 +343,7 @@ impl eframe::App for ProtoApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 // ── Section: Widget Test ───────────────────────────
                 ui.group(|ui| {
-                    ui.label(
-                        egui::RichText::new("0.2 — Widget Test")
-                            .size(16.0)
-                            .strong(),
-                    );
+                    ui.label(egui::RichText::new("0.2 — Widget Test").size(16.0).strong());
                     ui.separator();
 
                     ui.horizontal(|ui| {
@@ -377,7 +377,9 @@ impl eframe::App for ProtoApp {
                     ui.separator();
 
                     ui.label("Latin: The quick brown fox jumps over the lazy dog");
-                    ui.label("Cyrillic (Russian): Быстрая бурая лиса перепрыгнула через ленивую собаку");
+                    ui.label(
+                        "Cyrillic (Russian): Быстрая бурая лиса перепрыгнула через ленивую собаку",
+                    );
                     ui.label("Japanese: 素早い茶色の狐が怠惰な犬を飛び越えた");
                     ui.label("Arabic (RTL): الثعلب البني السريع قفز فوق الكلب الكسول");
                     ui.label("Emoji: 🎤 🎧 ✅ ❌ ⚙️ 🔊 📋 🌍 🚀 💬");
@@ -421,8 +423,8 @@ impl eframe::App for ProtoApp {
                             ("Selection", ctx.style().visuals.selection.bg_fill),
                         ];
                         for (name, color) in colors {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(40.0, 20.0), egui::Sense::hover());
+                            let (rect, _) = ui
+                                .allocate_exact_size(egui::vec2(40.0, 20.0), egui::Sense::hover());
                             ui.painter()
                                 .rect_filled(rect, egui::CornerRadius::same(3), color);
                             ui.label(name);
@@ -479,18 +481,12 @@ impl eframe::App for ProtoApp {
 
                 // ── Section: FPS Performance ───────────────────────
                 ui.group(|ui| {
-                    ui.label(
-                        egui::RichText::new("Performance")
-                            .size(16.0)
-                            .strong(),
-                    );
+                    ui.label(egui::RichText::new("Performance").size(16.0).strong());
                     ui.separator();
 
                     let pass = avg_fps >= 30.0;
                     let status = if pass { "✅ PASS" } else { "❌ FAIL" };
-                    ui.label(format!(
-                        "Average FPS: {avg_fps:.1} (target ≥ 30) {status}"
-                    ));
+                    ui.label(format!("Average FPS: {avg_fps:.1} (target ≥ 30) {status}"));
 
                     // Simple FPS sparkline
                     if !self.fps_history.is_empty() {
@@ -589,10 +585,7 @@ impl eframe::App for ProtoApp {
                         ("Compiles & runs", true),
                         ("Window opens, widgets render", true),
                         ("Custom font (Inter) loaded", true),
-                        (
-                            "HiDPI proportions correct",
-                            ctx.pixels_per_point() >= 1.0,
-                        ),
+                        ("HiDPI proportions correct", ctx.pixels_per_point() >= 1.0),
                         ("FPS ≥ 30 in debug", avg_fps >= 30.0),
                         ("Single-instance IPC works", {
                             self.ipc_messages
@@ -616,7 +609,9 @@ impl eframe::App for ProtoApp {
                     if all_pass {
                         ui.colored_label(
                             egui::Color32::from_rgb(80, 200, 120),
-                            egui::RichText::new("🟢 GO — All criteria met!").size(18.0).strong(),
+                            egui::RichText::new("🟢 GO — All criteria met!")
+                                .size(18.0)
+                                .strong(),
                         );
                     } else {
                         ui.colored_label(
