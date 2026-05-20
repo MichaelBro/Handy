@@ -118,6 +118,12 @@ pub struct RecordingOverlay {
     pub target_alpha: f32,
 }
 
+impl Default for RecordingOverlay {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RecordingOverlay {
     pub fn new() -> Self {
         Self {
