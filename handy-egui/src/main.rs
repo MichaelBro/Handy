@@ -1,157 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+pub mod autostart;
+pub mod dock;
+pub mod i18n;
+pub mod ipc;
+pub mod logging;
+pub mod settings_store;
+pub mod tray;
+
+// Configure rust-i18n with locales directory at crate root
+rust_i18n::i18n!("locales", fallback = "en");
+
+use handy_core::settings::AppSettings;
 use std::sync::{Arc, Mutex};
-
-// ── Single-instance IPC ────────────────────────────────────────────
-mod ipc {
-    use std::io::{BufRead, BufReader, Write};
-    use std::sync::{Arc, Mutex};
-    use std::thread;
-
-    #[derive(Clone, Debug)]
-    pub struct IpcMessage {
-        pub args: String,
-        pub timestamp: std::time::SystemTime,
-    }
-
-    pub type MessageLog = Arc<Mutex<Vec<IpcMessage>>>;
-
-    pub fn new_message_log() -> MessageLog {
-        Arc::new(Mutex::new(Vec::new()))
-    }
-
-    // ── Windows: Named Pipe ────────────────────────────────────────
-    #[cfg(windows)]
-    const PIPE_NAME: &str = r"\\.\pipe\handy-egui-prototype";
-
-    #[cfg(windows)]
-    pub fn try_send_to_existing(args: &str) -> bool {
-        use std::fs::OpenOptions;
-        match OpenOptions::new().write(true).open(PIPE_NAME) {
-            Ok(mut pipe) => {
-                let _ = pipe.write_all(args.as_bytes());
-                let _ = pipe.write_all(b"\n");
-                let _ = pipe.flush();
-                println!("[IPC] Sent to existing instance: {args}");
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    #[cfg(windows)]
-    pub fn start_listener(log: MessageLog) {
-        thread::spawn(move || {
-            use std::os::windows::io::FromRawHandle;
-            loop {
-                // Create named pipe server
-                let handle = unsafe {
-                    windows::Win32::System::Pipes::CreateNamedPipeA(
-                        windows::core::s!("\\\\.\\pipe\\handy-egui-prototype"),
-                        windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(3), // PIPE_ACCESS_DUPLEX
-                        windows::Win32::System::Pipes::NAMED_PIPE_MODE(0), // PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT
-                        1,
-                        512,
-                        512,
-                        0,
-                        None,
-                    )
-                };
-
-                let handle = match handle {
-                    Ok(h) => h,
-                    Err(e) => {
-                        eprintln!("[IPC] Failed to create named pipe: {}", e);
-                        thread::sleep(std::time::Duration::from_secs(1));
-                        continue;
-                    }
-                };
-
-                // Wait for client
-                let connected =
-                    unsafe { windows::Win32::System::Pipes::ConnectNamedPipe(handle, None) };
-
-                if let Err(err) = connected {
-                    // ERROR_PIPE_CONNECTED is OK (535)
-                    if err.code().0 != 535 {
-                        unsafe {
-                            let _ = windows::Win32::Foundation::CloseHandle(handle);
-                        }
-                        continue;
-                    }
-                }
-
-                let file = unsafe { std::fs::File::from_raw_handle(handle.0 as *mut _) };
-                let reader = BufReader::new(file);
-                for line in reader.lines().map_while(Result::ok) {
-                    println!("[IPC] Received: {line}");
-                    if let Ok(mut messages) = log.lock() {
-                        messages.push(IpcMessage {
-                            args: line,
-                            timestamp: std::time::SystemTime::now(),
-                        });
-                    }
-                }
-            }
-        });
-    }
-
-    // ── Unix: Unix Domain Socket ───────────────────────────────────
-    #[cfg(unix)]
-    fn socket_path() -> std::path::PathBuf {
-        dirs::runtime_dir()
-            .unwrap_or_else(std::env::temp_dir)
-            .join("handy-egui-prototype.sock")
-    }
-
-    #[cfg(unix)]
-    pub fn try_send_to_existing(args: &str) -> bool {
-        use std::os::unix::net::UnixStream;
-        match UnixStream::connect(socket_path()) {
-            Ok(mut stream) => {
-                let _ = stream.write_all(args.as_bytes());
-                let _ = stream.write_all(b"\n");
-                let _ = stream.flush();
-                println!("[IPC] Sent to existing instance: {args}");
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    #[cfg(unix)]
-    pub fn start_listener(log: MessageLog) {
-        use std::os::unix::net::UnixListener;
-        let path = socket_path();
-        // Remove stale socket
-        let _ = std::fs::remove_file(&path);
-
-        thread::spawn(move || {
-            let listener = match UnixListener::bind(&path) {
-                Ok(l) => l,
-                Err(e) => {
-                    eprintln!("[IPC] Failed to bind socket: {e}");
-                    return;
-                }
-            };
-            for stream in listener.incoming().flatten() {
-                let reader = BufReader::new(stream);
-                let log = log.clone();
-                thread::spawn(move || {
-                    for line in reader.lines().map_while(Result::ok) {
-                        println!("[IPC] Received: {line}");
-                        if let Ok(mut messages) = log.lock() {
-                            messages.push(IpcMessage {
-                                args: line,
-                                timestamp: std::time::SystemTime::now(),
-                            });
-                        }
-                    }
-                });
-            }
-        });
-    }
-}
+use tracing::{debug, info};
 
 // ── Font Fallbacks ─────────────────────────────────────────────────
 fn load_fallback_fonts(fonts: &mut egui::FontDefinitions) {
@@ -229,19 +91,27 @@ fn load_fallback_fonts(fonts: &mut egui::FontDefinitions) {
 
 // ── App State ──────────────────────────────────────────────────────
 struct ProtoApp {
-    dark_mode: bool,
-    counter: u32,
-    test_input: String,
-    ipc_messages: ipc::MessageLog,
-    ipc_send_buf: String,
+    settings: AppSettings,
+    tray: tray::AppTray,
+    tray_state: tray::TrayState,
+    tray_theme: tray::TrayTheme,
+    window_visible: bool,
+    last_transcript: String,
     fps_history: Vec<f64>,
     last_frame: std::time::Instant,
-    show_ipc_panel: bool,
+    show_debug_panel: bool,
+    ipc_log: Arc<Mutex<Vec<String>>>,
 }
 
 impl ProtoApp {
-    fn new(cc: &eframe::CreationContext<'_>, ipc_messages: ipc::MessageLog) -> Self {
-        // ── Load Inter font ────────────────────────────────────────
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        settings: AppSettings,
+        tray: tray::AppTray,
+        start_hidden: bool,
+        ipc_log: Arc<Mutex<Vec<String>>>,
+    ) -> Self {
+        // Load Inter font
         let mut fonts = egui::FontDefinitions::default();
         fonts.font_data.insert(
             "Inter".to_owned(),
@@ -254,41 +124,43 @@ impl ProtoApp {
             .insert(0, "Inter".to_owned());
 
         load_fallback_fonts(&mut fonts);
-
         cc.egui_ctx.set_fonts(fonts);
 
         // Start with dark theme
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
-        Self {
-            dark_mode: true,
-            counter: 0,
-            test_input: String::new(),
-            ipc_messages,
-            ipc_send_buf: "--toggle-transcription".to_owned(),
+        let mut app = Self {
+            settings,
+            tray,
+            tray_state: tray::TrayState::Idle,
+            tray_theme: tray::TrayTheme::Light,
+            window_visible: !start_hidden,
+            last_transcript: "Initial transcript output for testing clipboard copy action."
+                .to_string(),
             fps_history: Vec::with_capacity(120),
             last_frame: std::time::Instant::now(),
-            show_ipc_panel: false,
+            show_debug_panel: false,
+            ipc_log,
+        };
+
+        // If starting hidden, configure the initial tray state
+        if start_hidden {
+            app.tray.update_state(app.tray_state, app.tray_theme);
         }
+
+        app
     }
 
     fn apply_custom_style(&self, ctx: &egui::Context) {
         let mut style = (*ctx.style()).clone();
-        if self.dark_mode {
-            style.visuals.window_fill = egui::Color32::from_rgb(18, 18, 18);
-            style.visuals.panel_fill = egui::Color32::from_rgb(24, 24, 24);
-            style.visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(32, 32, 32);
-            style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(40, 40, 40);
-            style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(55, 55, 55);
-            style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(70, 70, 70);
-            style.visuals.selection.bg_fill = egui::Color32::from_rgb(45, 85, 160);
-        } else {
-            style.visuals = egui::Visuals::light();
-            style.visuals.window_fill = egui::Color32::from_rgb(245, 245, 247);
-            style.visuals.panel_fill = egui::Color32::from_rgb(250, 250, 252);
-            style.visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(235, 235, 240);
-            style.visuals.selection.bg_fill = egui::Color32::from_rgb(70, 130, 220);
-        }
+        style.visuals.window_fill = egui::Color32::from_rgb(18, 18, 18);
+        style.visuals.panel_fill = egui::Color32::from_rgb(24, 24, 24);
+        style.visuals.widgets.noninteractive.bg_fill = egui::Color32::from_rgb(32, 32, 32);
+        style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(40, 40, 40);
+        style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(55, 55, 55);
+        style.visuals.widgets.active.bg_fill = egui::Color32::from_rgb(70, 70, 70);
+        style.visuals.selection.bg_fill = egui::Color32::from_rgb(45, 85, 160);
+
         style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
         style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
         style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
@@ -302,7 +174,82 @@ impl ProtoApp {
 
 impl eframe::App for ProtoApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // ── FPS tracking ───────────────────────────────────────────
+        // ── Non-blocking IPC Polling ────────────────────────────────
+        if let Some(forwarded_args) = ipc::try_recv() {
+            info!("Received remote command via IPC: {:?}", forwarded_args);
+            if let Ok(mut logs) = self.ipc_log.lock() {
+                logs.push(format!("Forwarded: {:?}", forwarded_args));
+            }
+
+            // Handle individual commands
+            if forwarded_args.toggle_transcription {
+                self.tray_state = match self.tray_state {
+                    tray::TrayState::Idle => tray::TrayState::Recording,
+                    _ => tray::TrayState::Idle,
+                };
+                self.tray.update_state(self.tray_state, self.tray_theme);
+            }
+            if forwarded_args.toggle_post_process {
+                self.tray_state = match self.tray_state {
+                    tray::TrayState::Idle => tray::TrayState::Transcribing,
+                    _ => tray::TrayState::Idle,
+                };
+                self.tray.update_state(self.tray_state, self.tray_theme);
+            }
+            if forwarded_args.cancel {
+                self.tray_state = tray::TrayState::Idle;
+                self.tray.update_state(self.tray_state, self.tray_theme);
+            }
+            if forwarded_args.debug {
+                self.settings.debug_mode = true;
+                let _ = settings_store::save_settings(&self.settings);
+            }
+            // Show window if start_hidden was NOT requested explicitly
+            if !forwarded_args.start_hidden {
+                self.window_visible = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                dock::set_dock_icon_visible(true);
+            }
+        }
+
+        // ── Non-blocking Tray Menu Event Polling ──────────────────────
+        if let Ok(event) = muda::MenuEvent::receiver().try_recv() {
+            debug!("Received tray menu click event: {:?}", event);
+            if event.id == self.tray.item_settings.id() {
+                self.window_visible = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                dock::set_dock_icon_visible(true);
+            } else if event.id == self.tray.item_copy.id() {
+                ctx.copy_text(self.last_transcript.clone());
+                info!("Copied last transcript to clipboard.");
+            } else if event.id == self.tray.item_unload.id() {
+                info!("Model unload requested.");
+            } else if event.id == self.tray.item_cancel.id() {
+                self.tray_state = tray::TrayState::Idle;
+                self.tray.update_state(self.tray_state, self.tray_theme);
+                info!("Recording cancelled via tray.");
+            } else if event.id == self.tray.item_quit.id() {
+                info!("Shutdown requested via tray.");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+
+        // ── Intercept Close/Hide to Tray Policy ──────────────────────
+        if ctx.input(|i| i.viewport().close_requested()) && self.settings.show_tray_icon {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.window_visible = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            dock::set_dock_icon_visible(false);
+            info!("Window hidden to tray instead of quitting.");
+        }
+
+        // Only draw GUI if the window is currently visible
+        if !self.window_visible {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+
+        // FPS tracking
         let now = std::time::Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f64();
         self.last_frame = now;
@@ -317,60 +264,262 @@ impl eframe::App for ProtoApp {
             self.fps_history.iter().sum::<f64>() / self.fps_history.len() as f64
         };
 
-        // ── Apply custom style ─────────────────────────────────────
         self.apply_custom_style(ctx);
 
-        // ── Top bar ────────────────────────────────────────────────
+        // ── Top Bar ────────────────────────────────────────────────
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Handy — egui prototype");
+                ui.heading("Handy — Egui Infrastructure Migration Prototype");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let theme_label = if self.dark_mode {
-                        "☀ Light"
-                    } else {
-                        "🌙 Dark"
-                    };
-                    if ui.button(theme_label).clicked() {
-                        self.dark_mode = !self.dark_mode;
+                    if ui.button("Hide Window 📋").clicked() {
+                        self.window_visible = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        dock::set_dock_icon_visible(false);
                     }
                     ui.label(format!("FPS: {avg_fps:.0}"));
                 });
             });
         });
 
-        // ── Main content ───────────────────────────────────────────
+        // ── Main UI Panel ──────────────────────────────────────────
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                // ── Section: Widget Test ───────────────────────────
+                // ── Section 1: Settings Store Editor & Verification ──
                 ui.group(|ui| {
-                    ui.label(egui::RichText::new("0.2 — Widget Test").size(16.0).strong());
+                    ui.label(
+                        egui::RichText::new("1. Settings Store & autostart")
+                            .size(16.0)
+                            .strong(),
+                    );
                     ui.separator();
 
-                    ui.horizontal(|ui| {
-                        ui.label("Text input:");
-                        ui.text_edit_singleline(&mut self.test_input);
-                    });
-                    ui.horizontal(|ui| {
-                        if ui.button("Click me").clicked() {
-                            self.counter += 1;
-                        }
-                        ui.label(format!("Clicks: {}", self.counter));
-                    });
-                    if ui.button("Reset counter").clicked() {
-                        self.counter = 0;
-                    }
-                    ui.add(egui::Slider::new(&mut self.counter, 0..=100).text("Slider"));
+                    let mut settings_changed = false;
 
-                    // Checkbox
-                    ui.checkbox(&mut self.show_ipc_panel, "Show IPC panel");
+                    // Start Hidden toggle
+                    if ui
+                        .checkbox(&mut self.settings.start_hidden, "Launch Start Hidden")
+                        .changed()
+                    {
+                        settings_changed = true;
+                    }
+
+                    // Autostart toggle
+                    if ui
+                        .checkbox(
+                            &mut self.settings.autostart_enabled,
+                            "Enable Launch on Startup",
+                        )
+                        .changed()
+                    {
+                        autostart::set_autostart(self.settings.autostart_enabled);
+                        settings_changed = true;
+                    }
+
+                    // Sound feedback toggle
+                    if ui
+                        .checkbox(&mut self.settings.audio_feedback, "Sound Feedback Enabled")
+                        .changed()
+                    {
+                        settings_changed = true;
+                    }
+
+                    // Volume slider
+                    ui.horizontal(|ui| {
+                        ui.label("Feedback Sound Volume:");
+                        if ui
+                            .add(egui::Slider::new(
+                                &mut self.settings.audio_feedback_volume,
+                                0.0..=1.0,
+                            ))
+                            .changed()
+                        {
+                            settings_changed = true;
+                        }
+                    });
+
+                    // Settings save path
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Settings location: {:?}",
+                            settings_store::get_settings_path()
+                        ))
+                        .size(12.0)
+                        .weak(),
+                    );
+
+                    if settings_changed {
+                        if let Err(e) = settings_store::save_settings(&self.settings) {
+                            tracing::error!("Failed to save settings: {}", e);
+                        }
+                    }
                 });
 
                 ui.add_space(12.0);
 
-                // ── Section: Font & i18n Rendering ─────────────────
+                // ── Section 2: Tray Icon & Theme State ──────────────
                 ui.group(|ui| {
                     ui.label(
-                        egui::RichText::new("0.2 — Font & Multi-script Rendering")
+                        egui::RichText::new("2. System Tray & muda Dynamic Menu")
+                            .size(16.0)
+                            .strong(),
+                    );
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        ui.label("Simulate Tray State:");
+                        if ui
+                            .radio_value(&mut self.tray_state, tray::TrayState::Idle, "Idle")
+                            .clicked()
+                        {
+                            self.tray.update_state(self.tray_state, self.tray_theme);
+                        }
+                        if ui
+                            .radio_value(
+                                &mut self.tray_state,
+                                tray::TrayState::Recording,
+                                "Recording",
+                            )
+                            .clicked()
+                        {
+                            self.tray.update_state(self.tray_state, self.tray_theme);
+                        }
+                        if ui
+                            .radio_value(
+                                &mut self.tray_state,
+                                tray::TrayState::Transcribing,
+                                "Transcribing",
+                            )
+                            .clicked()
+                        {
+                            self.tray.update_state(self.tray_state, self.tray_theme);
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Simulate Tray Theme:");
+                        if ui
+                            .radio_value(
+                                &mut self.tray_theme,
+                                tray::TrayTheme::Light,
+                                "Light (Default)",
+                            )
+                            .clicked()
+                        {
+                            self.tray.update_state(self.tray_state, self.tray_theme);
+                        }
+                        if ui
+                            .radio_value(&mut self.tray_theme, tray::TrayTheme::Dark, "Dark")
+                            .clicked()
+                        {
+                            self.tray.update_state(self.tray_state, self.tray_theme);
+                        }
+                        if ui
+                            .radio_value(&mut self.tray_theme, tray::TrayTheme::Colored, "Colored")
+                            .clicked()
+                        {
+                            self.tray.update_state(self.tray_state, self.tray_theme);
+                        }
+                    });
+
+                    ui.label(
+                        egui::RichText::new(
+                            "Right-click the Handy tray icon to verify dynamic menu actions.",
+                        )
+                        .size(13.0)
+                        .weak(),
+                    );
+                });
+
+                ui.add_space(12.0);
+
+                // ── Section 3: Font & Localized i18n ─────────────────
+                ui.group(|ui| {
+                    ui.label(
+                        egui::RichText::new("3. rust-i18n Localization")
+                            .size(16.0)
+                            .strong(),
+                    );
+                    ui.separator();
+
+                    ui.label(format!(
+                        "Current language setting: {}",
+                        self.settings.app_language
+                    ));
+                    ui.horizontal(|ui| {
+                        ui.label("Change app language:");
+                        if ui.button("English").clicked() {
+                            self.settings.app_language = "en".to_string();
+                            i18n::init_i18n("en");
+                            let _ = settings_store::save_settings(&self.settings);
+                        }
+                        if ui.button("Русский").clicked() {
+                            self.settings.app_language = "ru".to_string();
+                            i18n::init_i18n("ru");
+                            let _ = settings_store::save_settings(&self.settings);
+                        }
+                        if ui.button("Deutsch").clicked() {
+                            self.settings.app_language = "de".to_string();
+                            i18n::init_i18n("de");
+                            let _ = settings_store::save_settings(&self.settings);
+                        }
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Localized strings:");
+                        ui.colored_label(
+                            egui::Color32::LIGHT_GREEN,
+                            format!("tray.settings: \"{}\"", rust_i18n::t!("tray.settings")),
+                        );
+                        ui.colored_label(
+                            egui::Color32::LIGHT_GREEN,
+                            format!(
+                                "accessibility.openSettings: \"{}\"",
+                                rust_i18n::t!("accessibility.openSettings")
+                            ),
+                        );
+                    });
+                });
+
+                ui.add_space(12.0);
+
+                // ── Section 4: Single-Instance IPC & Logs Verification ──
+                ui.group(|ui| {
+                    ui.label(
+                        egui::RichText::new("4. Single-Instance IPC Logs")
+                            .size(16.0)
+                            .strong(),
+                    );
+                    ui.separator();
+
+                    ui.checkbox(&mut self.show_debug_panel, "Show IPC Message Stream");
+
+                    if self.show_debug_panel {
+                        ui.label("Start a second process from terminal to trigger forwarding:");
+                        ui.colored_label(
+                            egui::Color32::LIGHT_BLUE,
+                            "cargo run --bin handy-egui -- --toggle-transcription",
+                        );
+
+                        if let Ok(logs) = self.ipc_log.lock() {
+                            if logs.is_empty() {
+                                ui.label("(no IPC events logged yet)");
+                            } else {
+                                for log in logs.iter().rev().take(5) {
+                                    ui.label(format!("• {log}"));
+                                }
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(12.0);
+
+                // ── Section 5: Widget & Multi-script rendering ────────
+                ui.group(|ui| {
+                    ui.label(
+                        egui::RichText::new("5. Font & Multi-script rendering verification")
                             .size(16.0)
                             .strong(),
                     );
@@ -383,291 +532,82 @@ impl eframe::App for ProtoApp {
                     ui.label("Japanese: 素早い茶色の狐が怠惰な犬を飛び越えた");
                     ui.label("Arabic (RTL): الثعلب البني السريع قفز فوق الكلب الكسول");
                     ui.label("Emoji: 🎤 🎧 ✅ ❌ ⚙️ 🔊 📋 🌍 🚀 💬");
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Inter Regular — custom font loaded ✓")
-                            .size(13.0)
-                            .weak(),
-                    );
-                });
-
-                ui.add_space(12.0);
-
-                // ── Section: Theme Preview ─────────────────────────
-                ui.group(|ui| {
-                    ui.label(
-                        egui::RichText::new("0.3 — Theme Preview")
-                            .size(16.0)
-                            .strong(),
-                    );
-                    ui.separator();
-
-                    let mode = if self.dark_mode { "Dark" } else { "Light" };
-                    ui.label(format!("Current theme: {mode}"));
-                    ui.label("Click the theme toggle button in the top-right to switch.");
-
-                    ui.horizontal(|ui| {
-                        ui.button("Normal button");
-                        ui.add_enabled(false, egui::Button::new("Disabled button"));
-                    });
-
-                    // Show color swatches
-                    ui.horizontal(|ui| {
-                        let colors = [
-                            ("Panel", ctx.style().visuals.panel_fill),
-                            ("Window", ctx.style().visuals.window_fill),
-                            (
-                                "Widget BG",
-                                ctx.style().visuals.widgets.noninteractive.bg_fill,
-                            ),
-                            ("Selection", ctx.style().visuals.selection.bg_fill),
-                        ];
-                        for (name, color) in colors {
-                            let (rect, _) = ui
-                                .allocate_exact_size(egui::vec2(40.0, 20.0), egui::Sense::hover());
-                            ui.painter()
-                                .rect_filled(rect, egui::CornerRadius::same(3), color);
-                            ui.label(name);
-                        }
-                    });
-                });
-
-                ui.add_space(12.0);
-
-                // ── Section: Style / Rounding ──────────────────────
-                ui.group(|ui| {
-                    ui.label(
-                        egui::RichText::new("0.4 — Style Customization")
-                            .size(16.0)
-                            .strong(),
-                    );
-                    ui.separator();
-
-                    ui.label("Rounded buttons (6px rounding):");
-                    ui.horizontal(|ui| {
-                        ui.button("Save");
-                        ui.button("Cancel");
-                        ui.button("Settings ⚙");
-                    });
-                    ui.label("These buttons should have rounded corners on all platforms.");
-                });
-
-                ui.add_space(12.0);
-
-                // ── Section: HiDPI ─────────────────────────────────
-                ui.group(|ui| {
-                    ui.label(
-                        egui::RichText::new("0.6 — HiDPI & Platform Info")
-                            .size(16.0)
-                            .strong(),
-                    );
-                    ui.separator();
-
-                    let ppp = ctx.pixels_per_point();
-                    ui.label(format!("Pixels per point: {ppp:.2}"));
-                    ui.label(format!("Scale factor: {:.0}%", ppp * 100.0));
-                    ui.label(format!("OS: {}", std::env::consts::OS));
-                    ui.label(format!("Arch: {}", std::env::consts::ARCH));
-
-                    let screen = ctx.input(|i| i.screen_rect);
-                    ui.label(format!(
-                        "Screen rect: {:.0}×{:.0}",
-                        screen.width(),
-                        screen.height()
-                    ));
-                });
-
-                ui.add_space(12.0);
-
-                // ── Section: FPS Performance ───────────────────────
-                ui.group(|ui| {
-                    ui.label(egui::RichText::new("Performance").size(16.0).strong());
-                    ui.separator();
-
-                    let pass = avg_fps >= 30.0;
-                    let status = if pass { "✅ PASS" } else { "❌ FAIL" };
-                    ui.label(format!("Average FPS: {avg_fps:.1} (target ≥ 30) {status}"));
-
-                    // Simple FPS sparkline
-                    if !self.fps_history.is_empty() {
-                        let max_fps = self
-                            .fps_history
-                            .iter()
-                            .cloned()
-                            .fold(f64::MIN, f64::max)
-                            .max(1.0);
-                        let points: egui_plot::PlotPoints = self
-                            .fps_history
-                            .iter()
-                            .enumerate()
-                            .map(|(i, &fps)| [i as f64, fps.min(max_fps)])
-                            .collect();
-                        let line = egui_plot::Line::new(points)
-                            .color(if pass {
-                                egui::Color32::from_rgb(80, 200, 120)
-                            } else {
-                                egui::Color32::from_rgb(220, 80, 80)
-                            })
-                            .name("FPS");
-                        egui_plot::Plot::new("fps_plot")
-                            .height(60.0)
-                            .show_axes(false)
-                            .show_grid(false)
-                            .allow_drag(false)
-                            .allow_zoom(false)
-                            .allow_scroll(false)
-                            .include_y(0.0)
-                            .include_y(max_fps * 1.1)
-                            .show(ui, |plot_ui| {
-                                plot_ui.line(line);
-                            });
-                    }
-                });
-
-                ui.add_space(12.0);
-
-                // ── Section: IPC ───────────────────────────────────
-                if self.show_ipc_panel {
-                    ui.group(|ui| {
-                        ui.label(
-                            egui::RichText::new("0.7 — Single-instance IPC")
-                                .size(16.0)
-                                .strong(),
-                        );
-                        ui.separator();
-
-                        ui.label(
-                            "Send a message from another process:\n\
-                             cargo run --bin handy-egui -- --send \"--toggle-transcription\"",
-                        );
-                        ui.add_space(4.0);
-
-                        ui.horizontal(|ui| {
-                            ui.label("Send:");
-                            ui.text_edit_singleline(&mut self.ipc_send_buf);
-                            if ui.button("Send to self").clicked() {
-                                let msg = self.ipc_send_buf.clone();
-                                std::thread::spawn(move || {
-                                    if !ipc::try_send_to_existing(&msg) {
-                                        eprintln!("[IPC] Failed to send");
-                                    }
-                                });
-                            }
-                        });
-
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new("Received messages:").strong());
-
-                        if let Ok(messages) = self.ipc_messages.lock() {
-                            if messages.is_empty() {
-                                ui.label("(none yet)");
-                            } else {
-                                for msg in messages.iter().rev().take(10) {
-                                    ui.label(format!("  → {}", msg.args));
-                                }
-                            }
-                        }
-                    });
-                }
-
-                ui.add_space(12.0);
-
-                // ── Section: Go/No-Go Checklist ────────────────────
-                ui.group(|ui| {
-                    ui.label(
-                        egui::RichText::new("0.8 — Go / No-Go Checklist")
-                            .size(16.0)
-                            .strong(),
-                    );
-                    ui.separator();
-
-                    let checks = [
-                        ("Compiles & runs", true),
-                        ("Window opens, widgets render", true),
-                        ("Custom font (Inter) loaded", true),
-                        ("HiDPI proportions correct", ctx.pixels_per_point() >= 1.0),
-                        ("FPS ≥ 30 in debug", avg_fps >= 30.0),
-                        ("Single-instance IPC works", {
-                            self.ipc_messages
-                                .lock()
-                                .map(|m| !m.is_empty())
-                                .unwrap_or(false)
-                        }),
-                        ("Workspace structure defined", true), // Variant C chosen
-                    ];
-
-                    let mut all_pass = true;
-                    for (label, pass) in checks {
-                        let icon = if pass { "✅" } else { "⬜" };
-                        if !pass {
-                            all_pass = false;
-                        }
-                        ui.label(format!("{icon} {label}"));
-                    }
-
-                    ui.add_space(6.0);
-                    if all_pass {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(80, 200, 120),
-                            egui::RichText::new("🟢 GO — All criteria met!")
-                                .size(18.0)
-                                .strong(),
-                        );
-                    } else {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(220, 180, 40),
-                            egui::RichText::new("🟡 Some criteria pending — test IPC to complete")
-                                .size(14.0),
-                        );
-                    }
                 });
 
                 ui.add_space(20.0);
             });
         });
 
-        // Request repaint for FPS tracking (only while interacting)
-        ctx.request_repaint();
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 }
 
 // ── main ───────────────────────────────────────────────────────────
-fn main() -> eframe::Result {
-    let args: Vec<String> = std::env::args().collect();
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 1. Parse command line arguments
+    let cli_args = ipc::CliArgs::parse_from_env();
 
-    // If --send flag is provided, send IPC message and exit
-    if let Some(pos) = args.iter().position(|a| a == "--send") {
-        let msg = args
-            .get(pos + 1)
-            .cloned()
-            .unwrap_or_else(|| "--toggle-transcription".to_owned());
-        if ipc::try_send_to_existing(&msg) {
-            println!("Message sent to running instance.");
+    // 2. Enforce Single-Instance locking and CLI arg forwarding
+    let instance = single_instance::SingleInstance::new("com.handy.app.lock")?;
+    if !instance.is_single() {
+        if ipc::try_send_to_existing(&cli_args) {
+            println!("Forwarded arguments to running instance, exiting.");
         } else {
-            eprintln!("No running instance found.");
+            eprintln!("Failed to forward arguments to running instance.");
         }
         std::process::exit(0);
     }
 
-    // Try single-instance: send args to existing instance
-    let combined = args[1..].join(" ");
-    if !combined.is_empty() && ipc::try_send_to_existing(&combined) {
-        println!("Forwarded args to running instance, exiting.");
-        std::process::exit(0);
+    // 3. Load App Settings (with automatic legacy Tauri-store unwrapping migration)
+    let mut settings = settings_store::load_settings();
+
+    // Overwrite debug mode if requested via command line
+    if cli_args.debug {
+        settings.debug_mode = true;
     }
 
-    // Start IPC listener
-    let ipc_log = ipc::new_message_log();
-    ipc::start_listener(ipc_log.clone());
+    // 4. Initialize logging using daily rolling tracing appender
+    let _log_guard = logging::init_logging(settings.debug_mode);
+    info!("Handy Egui application starting...");
 
+    // 5. Initialize i18n
+    i18n::init_i18n(&settings.app_language);
+
+    // 6. Sync autostart
+    autostart::set_autostart(settings.autostart_enabled);
+
+    // 7. Initialize IPC channels and start background Named Pipe/Unix Socket listener
+    ipc::init_ipc_channels();
+    ipc::start_listener();
+
+    // Log queue for UI verification
+    let ipc_log = Arc::new(Mutex::new(Vec::new()));
+
+    // 8. Initialize dynamic AppTray icon & menu
+    let mut tray_manager = tray::AppTray::new();
+    if settings.show_tray_icon && !cli_args.no_tray {
+        tray_manager.init();
+    }
+
+    // Determine initial start-hidden status
+    let start_hidden = cli_args.start_hidden || settings.start_hidden;
+    info!("App launch configuration: start_hidden={}", start_hidden);
+
+    // Run eframe app native event loop
     eframe::run_native(
         "Handy — egui prototype",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([720.0, 700.0])
-                .with_min_inner_size([680.0, 570.0]),
+                .with_inner_size([740.0, 720.0])
+                .with_min_inner_size([680.0, 570.0])
+                .with_visible(!start_hidden),
             ..Default::default()
         },
-        Box::new(move |cc| Ok(Box::new(ProtoApp::new(cc, ipc_log.clone())))),
-    )
+        Box::new(move |cc| {
+            let app = ProtoApp::new(cc, settings, tray_manager, start_hidden, ipc_log);
+            Ok(Box::new(app))
+        }),
+    )?;
+
+    Ok(())
 }
