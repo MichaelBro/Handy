@@ -7,11 +7,13 @@ pub mod ipc;
 pub mod logging;
 pub mod settings_store;
 pub mod tray;
+pub mod overlay;
 
 // Configure rust-i18n with locales directory at crate root
 rust_i18n::i18n!("locales", fallback = "en");
 
 use handy_core::settings::AppSettings;
+use overlay::{RecordingOverlay, OverlayState, OverlayCommand};
 use std::sync::{Arc, Mutex};
 use tracing::{debug, info};
 
@@ -101,6 +103,10 @@ struct ProtoApp {
     last_frame: std::time::Instant,
     show_debug_panel: bool,
     ipc_log: Arc<Mutex<Vec<String>>>,
+    overlay: RecordingOverlay,
+    overlay_tx: std::sync::mpsc::Sender<OverlayCommand>,
+    overlay_rx: std::sync::mpsc::Receiver<OverlayCommand>,
+    simulate_audio: bool,
 }
 
 impl ProtoApp {
@@ -129,6 +135,9 @@ impl ProtoApp {
         // Start with dark theme
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
+        let (overlay_tx, overlay_rx) = std::sync::mpsc::channel();
+        let overlay = RecordingOverlay::new();
+
         let mut app = Self {
             settings,
             tray,
@@ -141,6 +150,10 @@ impl ProtoApp {
             last_frame: std::time::Instant::now(),
             show_debug_panel: false,
             ipc_log,
+            overlay,
+            overlay_tx,
+            overlay_rx,
+            simulate_audio: false,
         };
 
         // If starting hidden, configure the initial tray state
@@ -184,19 +197,32 @@ impl eframe::App for ProtoApp {
             // Handle individual commands
             if forwarded_args.toggle_transcription {
                 self.tray_state = match self.tray_state {
-                    tray::TrayState::Idle => tray::TrayState::Recording,
-                    _ => tray::TrayState::Idle,
+                    tray::TrayState::Idle => {
+                        let _ = self.overlay_tx.send(OverlayCommand::Show(OverlayState::Recording));
+                        tray::TrayState::Recording
+                    }
+                    _ => {
+                        let _ = self.overlay_tx.send(OverlayCommand::Hide);
+                        tray::TrayState::Idle
+                    }
                 };
                 self.tray.update_state(self.tray_state, self.tray_theme);
             }
             if forwarded_args.toggle_post_process {
                 self.tray_state = match self.tray_state {
-                    tray::TrayState::Idle => tray::TrayState::Transcribing,
-                    _ => tray::TrayState::Idle,
+                    tray::TrayState::Idle => {
+                        let _ = self.overlay_tx.send(OverlayCommand::Show(OverlayState::Transcribing));
+                        tray::TrayState::Transcribing
+                    }
+                    _ => {
+                        let _ = self.overlay_tx.send(OverlayCommand::Hide);
+                        tray::TrayState::Idle
+                    }
                 };
                 self.tray.update_state(self.tray_state, self.tray_theme);
             }
             if forwarded_args.cancel {
+                let _ = self.overlay_tx.send(OverlayCommand::Hide);
                 self.tray_state = tray::TrayState::Idle;
                 self.tray.update_state(self.tray_state, self.tray_theme);
             }
@@ -225,6 +251,7 @@ impl eframe::App for ProtoApp {
             } else if event.id == self.tray.item_unload.id() {
                 info!("Model unload requested.");
             } else if event.id == self.tray.item_cancel.id() {
+                let _ = self.overlay_tx.send(OverlayCommand::Hide);
                 self.tray_state = tray::TrayState::Idle;
                 self.tray.update_state(self.tray_state, self.tray_theme);
                 info!("Recording cancelled via tray.");
@@ -243,8 +270,25 @@ impl eframe::App for ProtoApp {
             info!("Window hidden to tray instead of quitting.");
         }
 
-        // Only draw GUI if the window is currently visible
-        if !self.window_visible {
+        // ── Non-blocking Overlay Command Polling ──────────────────────
+        while let Ok(cmd) = self.overlay_rx.try_recv() {
+            match cmd {
+                OverlayCommand::Show(state) => {
+                    self.overlay.state = state;
+                    self.overlay.target_alpha = 1.0;
+                }
+                OverlayCommand::Hide => {
+                    self.overlay.state = OverlayState::Hidden;
+                    self.overlay.target_alpha = 0.0;
+                }
+                OverlayCommand::UpdateLevels(levels) => {
+                    self.overlay.mic_levels = levels;
+                }
+            }
+        }
+
+        // Only early-return and throttle if the main window is hidden AND the overlay is also hidden/finished hiding
+        if !self.window_visible && self.overlay.state == OverlayState::Hidden && self.overlay.fade_alpha < 0.01 {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
             return;
         }
@@ -264,9 +308,10 @@ impl eframe::App for ProtoApp {
             self.fps_history.iter().sum::<f64>() / self.fps_history.len() as f64
         };
 
-        self.apply_custom_style(ctx);
+        if self.window_visible {
+            self.apply_custom_style(ctx);
 
-        // ── Top Bar ────────────────────────────────────────────────
+            // ── Top Bar ────────────────────────────────────────────────
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Handy — Egui Infrastructure Migration Prototype");
@@ -430,6 +475,78 @@ impl eframe::App for ProtoApp {
                         .weak(),
                     );
                 });
+                ui.add_space(12.0);
+
+                // ── Section 2.5: Recording Overlay Simulation ────────
+                ui.group(|ui| {
+                    ui.label(
+                        egui::RichText::new("2.5. Recording Overlay Simulation")
+                            .size(16.0)
+                            .strong(),
+                    );
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
+                        ui.label("Trigger State:");
+                        if ui.button("Hide").clicked() {
+                            let _ = self.overlay_tx.send(OverlayCommand::Hide);
+                        }
+                        if ui.button("Recording").clicked() {
+                            let _ = self.overlay_tx.send(OverlayCommand::Show(OverlayState::Recording));
+                        }
+                        if ui.button("Transcribing").clicked() {
+                            let _ = self.overlay_tx.send(OverlayCommand::Show(OverlayState::Transcribing));
+                        }
+                        if ui.button("Processing").clicked() {
+                            let _ = self.overlay_tx.send(OverlayCommand::Show(OverlayState::Processing));
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.simulate_audio, "Simulate Audio Levels (16 bars Waveform)");
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label("Overlay Position:");
+                        let mut pos_changed = false;
+                        if ui
+                            .radio_value(
+                                &mut self.settings.overlay_position,
+                                handy_core::settings::OverlayPosition::None,
+                                "None",
+                            )
+                            .changed()
+                        {
+                            pos_changed = true;
+                        }
+                        if ui
+                            .radio_value(
+                                &mut self.settings.overlay_position,
+                                handy_core::settings::OverlayPosition::Top,
+                                "Top",
+                            )
+                            .changed()
+                        {
+                            pos_changed = true;
+                        }
+                        if ui
+                            .radio_value(
+                                &mut self.settings.overlay_position,
+                                handy_core::settings::OverlayPosition::Bottom,
+                                "Bottom",
+                            )
+                            .changed()
+                        {
+                            pos_changed = true;
+                        }
+
+                        if pos_changed {
+                            if let Err(e) = settings_store::save_settings(&self.settings) {
+                                tracing::error!("Failed to save settings: {}", e);
+                            }
+                        }
+                    });
+                });
 
                 ui.add_space(12.0);
 
@@ -537,6 +654,25 @@ impl eframe::App for ProtoApp {
                 ui.add_space(20.0);
             });
         });
+        }
+
+        if self.settings.overlay_position != handy_core::settings::OverlayPosition::None {
+            self.overlay.show(ctx, &self.settings.overlay_position);
+        }
+
+        if self.simulate_audio && self.overlay.state == OverlayState::Recording {
+            use std::time::SystemTime;
+            let time = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_secs_f64();
+            let mut mock_levels = Vec::new();
+            for i in 0..16 {
+                let val = ((time * 3.0 + i as f64 * 0.5).sin() * 0.4 + 0.5) as f32;
+                mock_levels.push(val.max(0.05).min(0.95));
+            }
+            let _ = self.overlay_tx.send(OverlayCommand::UpdateLevels(mock_levels));
+        }
 
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
@@ -544,11 +680,15 @@ impl eframe::App for ProtoApp {
 
 // ── main ───────────────────────────────────────────────────────────
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    run().map_err(|e| e.into())
+}
+
+fn run() -> Result<(), String> {
     // 1. Parse command line arguments
     let cli_args = ipc::CliArgs::parse_from_env();
 
     // 2. Enforce Single-Instance locking and CLI arg forwarding
-    let instance = single_instance::SingleInstance::new("com.handy.app.lock")?;
+    let instance = single_instance::SingleInstance::new("com.handy.app.lock").map_err(|e| e.to_string())?;
     if !instance.is_single() {
         if ipc::try_send_to_existing(&cli_args) {
             println!("Forwarded arguments to running instance, exiting.");
@@ -607,7 +747,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let app = ProtoApp::new(cc, settings, tray_manager, start_hidden, ipc_log);
             Ok(Box::new(app))
         }),
-    )?;
+    ).map_err(|e| e.to_string())?;
 
     Ok(())
 }
