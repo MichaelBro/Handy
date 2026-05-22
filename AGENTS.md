@@ -7,172 +7,102 @@ This file provides guidance to AI coding assistants working with code in this re
 **Prerequisites:**
 
 - [Rust](https://rustup.rs/) (latest stable)
-- [Bun](https://bun.sh/) package manager
 
 **Core Development:**
 
 ```bash
-# Install dependencies
-bun install
-
 # Run in development mode
-bun run tauri dev
-# If cmake error on macOS:
-CMAKE_POLICY_VERSION_MINIMUM=3.5 bun run tauri dev
+cargo run
 
 # Build for production
-bun run tauri build
-
-# Frontend only development
-bun run dev        # Start Vite dev server
-bun run build      # Build frontend (TypeScript + Vite)
-bun run preview    # Preview built frontend
+cargo build --release
 ```
 
 **Linting and Formatting (run before committing):**
 
 ```bash
-bun run lint              # ESLint for frontend
-bun run lint:fix          # ESLint with auto-fix
-bun run format            # Prettier + cargo fmt
-bun run format:check      # Check formatting without changes
-bun run format:frontend   # Prettier only
-bun run format:backend    # cargo fmt only
+cargo fmt                  # Format all Rust code
+cargo clippy               # Run Clippy lints
+cargo check                # Validate compilation
 ```
 
 **Model Setup (Required for Development):**
 
 ```bash
-mkdir -p src-tauri/resources/models
-curl -o src-tauri/resources/models/silero_vad_v4.onnx https://blob.handy.computer/silero_vad_v4.onnx
+mkdir -p resources/models
+curl -o resources/models/silero_vad_v4.onnx https://blob.handy.computer/silero_vad_v4.onnx
 ```
 
 For detailed platform-specific build setup, see [BUILD.md](BUILD.md).
 
 ## Architecture Overview
 
-Handy is a cross-platform desktop speech-to-text application built with Tauri 2.x (Rust backend + React/TypeScript frontend).
+Handy is a cross-platform desktop speech-to-text application built with **egui** and **eframe** (pure Rust architecture, eliminating Tauri and React).
 
-### Backend Structure (src-tauri/src/)
+### Code Structure (src/)
 
-- `lib.rs` - Main entry point, Tauri setup, manager initialization
-- `managers/` - Core business logic:
-  - `audio.rs` - Audio recording and device management
-  - `model.rs` - Model downloading and management
-  - `transcription.rs` - Speech-to-text processing pipeline
-  - `history.rs` - Transcription history storage
-- `audio_toolkit/` - Low-level audio processing:
-  - `audio/` - Device enumeration, recording, resampling
-  - `vad/` - Voice Activity Detection (Silero VAD)
-- `commands/` - Tauri command handlers for frontend communication
-- `cli.rs` - CLI argument definitions (clap derive)
-- `shortcut.rs` - Global keyboard shortcut handling
-- `settings.rs` - Application settings management
-- `overlay.rs` - Recording overlay window (platform-specific)
-- `signal_handle.rs` - `send_transcription_input()` reusable function
-- `utils.rs` - Platform detection helpers
-
-### Frontend Structure (src/)
-
-- `App.tsx` - Main component with onboarding flow
-- `components/` - React UI components:
-  - `settings/` - Settings UI
-  - `model-selector/` - Model management interface
-  - `onboarding/` - First-run experience
-  - `overlay/` - Recording overlay UI
-  - `update-checker/` - App update notifications
-  - `shared/`, `ui/`, `icons/`, `footer/` - Shared components
-- `hooks/useSettings.ts` - Settings state management hook
-- `stores/settingsStore.ts` - Zustand store for settings
-- `bindings.ts` - Auto-generated Tauri type bindings (via tauri-specta)
-- `overlay/` - Recording overlay window entry point
-- `lib/types.ts` - Shared TypeScript type definitions
+- `main.rs` - Main entry point, sets up the Tokio runtime, initializes the Egui app, system tray, and runs the event channel polling loop.
+- `app.rs` - Core egui application struct (`HandyApp`) and UI render loop. Coordinates view states (onboarding, main panel, settings, etc.) and processes background events.
+- `context.rs` - Central app context (`HandyContext`) wrapping shared managers and settings so components can access them easily.
+- `events.rs` - Central backend-to-frontend event enum (`AppEvent`).
+- `onboarding.rs` - Renders the first-run experience: accessibility permission checks, model download selection, and configuration.
+- `overlay.rs` - Renders the platform-specific visual recording overlay (always-on-top, click-through window).
+- `tray.rs` - Cross-platform system tray menu and status icon.
+- `settings_store.rs` - Persistence and handling of app configurations.
+- `actions.rs` - Handles triggers (start/stop/cancel recording, settings toggles) and clipboard operations.
+- `transcription_coordinator.rs` - Manages Whisper/Parakeet pipeline operations, coordinate audio capture and text parsing.
+- `clipboard.rs` - Systems clipboard integration using the `arboard` library.
+- `shortcut/` - Global keyboard shortcut handling using `rdev`.
+- `managers/` - Core backend logical managers:
+  - `audio.rs` - Audio recording and device enumeration.
+  - `model.rs` - Whisper/Parakeet model downloading and management.
+  - `transcription.rs` - Local ML speech-to-text inference pipeline.
+  - `history.rs` - SQLite database wrapper for storing transcription history.
+- `audio_toolkit/` - Low-level audio utilities (resampling, silero Voice Activity Detection).
+- `ui/` - egui visual sections:
+  - `sections/` - Individual settings tabs (audio, models, history, behavior, onboarding, overlay).
+  - `theme.rs` - The app's visual identity (modern dark theme, harmonic colors, premium typography, custom widget extensions).
 
 ### Key Architecture Patterns
 
-**Manager Pattern:** Core functionality organized into managers (Audio, Model, Transcription) initialized at startup and managed via Tauri state.
+**Central Manager Pattern:** Backend services are encapsulated in robust manager structs (`AudioRecordingManager`, `ModelManager`, `TranscriptionManager`, `HistoryManager`) initialized at startup and shared via `Arc`.
 
-**Command-Event Architecture:** Frontend → Backend via Tauri commands; Backend → Frontend via events.
+**Thread-Safe Event Channel:** The backend communicates asynchronously with the UI via a standard `std::sync::mpsc` channel. The UI thread non-blockingly polls this channel on every frame update (`AppEvent`), reacting to mic level updates, overlay commands, or download progress.
 
-**Pipeline Processing:** Audio → VAD → Whisper/Parakeet → Text output → Clipboard/Paste
+**State Flow:** Persistent changes are committed to `settings_store.rs` and applied instantly across modules via shared references.
 
-**State Flow:** Zustand → Tauri Command → Rust State → Persistence (tauri-plugin-store)
-
-### Technology Stack
-
-**Core Libraries:**
-
-- `whisper-rs` - Local Whisper inference with GPU acceleration
-- `cpal` - Cross-platform audio I/O
-- `vad-rs` - Voice Activity Detection
-- `rdev` - Global keyboard shortcuts
-- `rubato` - Audio resampling
-- `rodio` - Audio playback for feedback sounds
-
-### Application Flow
-
-1. **Initialization:** App starts minimized to tray, loads settings, initializes managers
-2. **Model Setup:** First-run downloads preferred Whisper model (Small/Medium/Turbo/Large)
-3. **Recording:** Global shortcut triggers audio recording with VAD filtering
-4. **Processing:** Audio sent to Whisper model for transcription
-5. **Output:** Text pasted to active application via system clipboard
-
-### Settings System
-
-Settings are stored using Tauri's store plugin with reactive updates:
-
-- Keyboard shortcuts (configurable, supports push-to-talk)
-- Audio devices (microphone/output selection)
-- Model preferences (Small/Medium/Turbo/Large Whisper variants)
-- Audio feedback and translation options
-
-### Single Instance Architecture
-
-The app enforces single instance behavior — launching when already running brings the settings window to front rather than creating a new process. Remote control flags (`--toggle-transcription`, etc.) work by launching a second instance that sends args to the running instance via `tauri_plugin_single_instance`, then exits.
+**Unified Core Stack:**
+- `egui` & `eframe` - Immediate-mode UI layout and platform shell integration.
+- `whisper-rs` - Local speech recognition with Whisper models.
+- `transcribe-rs` - CPU-optimized speech recognition with Parakeet, SenseVoice, Moonshine, and GigaAM models.
+- `cpal` - Cross-platform audio I/O.
+- `vad-rs` - Voice Activity Detection.
+- `rdev` - Global keyboard shortcuts and system events.
+- `rubato` - Audio resampling.
+- `rodio` - Audio playback for feedback sounds.
 
 ## Internationalization (i18n)
 
-All user-facing strings must use i18next translations. ESLint enforces this (no hardcoded strings in JSX).
+All user-facing strings must use internationalization powered by `rust-i18n`.
 
 **Adding new text:**
+1. Open the English translation file: `locales/en.json`.
+2. Add your translation key and value in flat JSON format.
+3. Access it in the UI codebase using the `t!` macro: `rust_i18n::t!("key.path")` or `t!("key.path")`.
 
-1. Add key to `src/i18n/locales/en/translation.json`
-2. Use in component: `const { t } = useTranslation(); t('key.path')`
-
-**File structure:**
-
+Translation locales are located under:
 ```
-src/i18n/
-├── index.ts           # i18n setup
-├── languages.ts       # Language metadata
-└── locales/
-    ├── en/translation.json  # English (source)
-    ├── de/, es/, fr/, ja/, ru/, zh/, ...
-    └── ...
+locales/
+├── en.json            # English (source)
+├── de.json            # German
+├── es.json            # Spanish
+├── ru.json            # Russian
+└── ...
 ```
-
-For translation contribution guidelines, see [CONTRIBUTING_TRANSLATIONS.md](CONTRIBUTING_TRANSLATIONS.md).
-
-## Code Style
-
-**Rust:**
-
-- Run `cargo fmt` and `cargo clippy` before committing
-- Handle errors explicitly (avoid unwrap in production)
-- Use descriptive names, add doc comments for public APIs
-
-**TypeScript/React:**
-
-- Strict TypeScript, avoid `any` types
-- Functional components with hooks
-- Tailwind CSS for styling
-- Path aliases: `@/` → `./src/`
 
 ## CLI Parameters
 
 Handy supports command-line parameters on all platforms for integration with scripts, window managers, and autostart configurations.
-
-**Implementation:** `cli.rs` (definitions), `main.rs` (parsing), `lib.rs` (applying), `signal_handle.rs` (shared logic)
 
 | Flag                     | Description                                                    |
 | ------------------------ | -------------------------------------------------------------- |
@@ -183,34 +113,14 @@ Handy supports command-line parameters on all platforms for integration with scr
 | `--no-tray`              | Launch without system tray (closing window quits the app)      |
 | `--debug`                | Enable debug mode with verbose (Trace) logging                 |
 
-**Key design decisions:**
-
-- CLI flags are runtime-only overrides — they do NOT modify persisted settings
-- Remote control flags work via `tauri_plugin_single_instance`: second instance sends args, then exits
-- `send_transcription_input()` in `signal_handle.rs` is shared between signal handlers and CLI
-
-## Debug Mode
-
-Access debug features: `Cmd+Shift+D` (macOS) or `Ctrl+Shift+D` (Windows/Linux)
-
 ## Platform Notes
 
-- **macOS**: Metal acceleration, accessibility permissions required for keyboard shortcuts
-- **Windows**: Vulkan acceleration, code signing
-- **Linux**: OpenBLAS + Vulkan, limited Wayland support, overlay uses GTK layer shell (disable with `HANDY_NO_GTK_LAYER_SHELL=1`)
+- **macOS**: Apple Silicon Metal acceleration, accessibility permissions required for global hotkeys.
+- **Windows**: Vulkan/DirectX backend acceleration, portable-mode auto-detection.
+- **Linux**: OpenBLAS/Vulkan acceleration, Wayland global hotkey bindings through custom signals (`SIGUSR1` and `SIGUSR2`).
 
-## Troubleshooting
+## Code Style
 
-See the [Troubleshooting](README.md#troubleshooting) section in README.md.
-
-## GitHub workflow for AI coding assistants
-
-**MANDATORY. Before opening any PR, issue, or discussion in this repo: you MUST read the relevant template file and follow it strictly.** That includes sections that look "ceremonial" — checklists, AI Assistance disclosures, "Human Written Description". A generic Summary/Test-plan layout is not acceptable.
-
-- **Opening a PR:** Read [`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md). Every section listed there is mandatory. If a section requires a human-written paragraph (e.g. "Human Written Description"), leave a clear TODO placeholder and ask the human contributor to fill it in — do not invent their voice.
-- **Opening an issue:** Read [`.github/ISSUE_TEMPLATE/`](.github/ISSUE_TEMPLATE/). Blank issues are disabled; pick the right template (`bug_report.md` for bugs). Feature requests do not belong in issues — they go to [Discussions](https://github.com/cjpais/Handy/discussions) (see `.github/ISSUE_TEMPLATE/config.yml`).
-- **Proposing a feature:** Handy is under a feature freeze. New features require community support gathered in [Discussions](https://github.com/cjpais/Handy/discussions) before any PR is opened — see the PR template's "Community Feedback" section.
-- **Translations:** Follow [CONTRIBUTING_TRANSLATIONS.md](CONTRIBUTING_TRANSLATIONS.md).
-- **Full contributor workflow:** [CONTRIBUTING.md](CONTRIBUTING.md).
-
-**Commits:** Use conventional commit prefixes (`feat:`, `fix:`, `docs:`, `refactor:`, `chore:`). Focus the message on *why*, not *what*.
+- Run `cargo fmt` and `cargo clippy` before committing code.
+- Avoid `.unwrap()` in production; write robust error handling using `anyhow` or standard `Result` wrappers.
+- Keep egui components modularized and utilize custom widgets in `src/ui/theme.rs` to maintain the premium dark mode look.

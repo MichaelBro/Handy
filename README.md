@@ -59,11 +59,12 @@ Control Handy from [Raycast](https://www.raycast.com) — start/stop recording, 
 
 ## Architecture
 
-Handy is built as a Tauri application combining:
+Handy is built as a native Rust desktop application utilizing the **egui** immediate-mode GUI library.
 
-- **Frontend**: React + TypeScript with Tailwind CSS for the settings UI
-- **Backend**: Rust for system integration, audio processing, and ML inference
+- **UI Layer**: egui (using `eframe`) for a unified, high-performance, lightweight cross-platform interface across Settings, Onboarding, and Overlay windows.
+- **Backend**: Pure Rust for audio capture, VAD pipeline, and machine learning inference.
 - **Core Libraries**:
+  - `egui` & `eframe`: Immediate-mode UI layout and platform integration
   - `whisper-rs`: Local speech recognition with Whisper models
   - `transcribe-rs`: CPU-optimized speech recognition with Parakeet models
   - `cpal`: Cross-platform audio I/O
@@ -495,5 +496,5 @@ MIT License - see [LICENSE](LICENSE) file for details.
 - **Whisper** by OpenAI for the speech recognition model
 - **whisper.cpp and ggml** for amazing cross-platform whisper inference/acceleration
 - **Silero** for great lightweight VAD
-- **Tauri** team for the excellent Rust-based app framework
+- **egui** team for the excellent Rust-based immediate-mode GUI framework
 - **Community contributors** helping make Handy better

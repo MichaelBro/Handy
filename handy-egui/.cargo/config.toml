@@ -1,5 +1,0 @@
-[target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "link-args=/STACK:67108864"]
-
-[target.x86_64-pc-windows-gnu]
-rustflags = ["-C", "link-args=-Wl,--stack,67108864"]
