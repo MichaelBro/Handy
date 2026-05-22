@@ -25,6 +25,7 @@ impl StubModelManager {
                     size_gb: 0.075,
                     description: "Fastest, lowest accuracy, minimal memory footprint (~75 MB)".to_string(),
                     is_downloaded: true,
+                    is_recommended: false,
                 },
                 ModelInfo {
                     id: "base".to_string(),
@@ -32,6 +33,7 @@ impl StubModelManager {
                     size_gb: 0.14,
                     description: "Fast and lightweight, recommended for basic speech (~140 MB)".to_string(),
                     is_downloaded: true,
+                    is_recommended: true,
                 },
                 ModelInfo {
                     id: "small".to_string(),
@@ -39,6 +41,7 @@ impl StubModelManager {
                     size_gb: 0.46,
                     description: "Balanced speed and accuracy, standard choice (~460 MB)".to_string(),
                     is_downloaded: false,
+                    is_recommended: false,
                 },
                 ModelInfo {
                     id: "medium".to_string(),
@@ -46,6 +49,7 @@ impl StubModelManager {
                     size_gb: 1.5,
                     description: "High accuracy, moderate resource usage (~1.5 GB)".to_string(),
                     is_downloaded: false,
+                    is_recommended: false,
                 },
                 ModelInfo {
                     id: "large-v3".to_string(),
@@ -53,6 +57,7 @@ impl StubModelManager {
                     size_gb: 2.9,
                     description: "Maximum accuracy, supports translation, heavy (~2.9 GB)".to_string(),
                     is_downloaded: false,
+                    is_recommended: false,
                 },
             ])),
             loaded_model: Arc::new(Mutex::new(Some("base".to_string()))),

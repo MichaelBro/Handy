@@ -10,7 +10,7 @@
 | 1 — Инфраструктура | [phase-1-infrastructure.md](phase-1-infrastructure.md) | 2–3 | ✅ |
 | 2 — Overlay окно | [phase-2-overlay.md](phase-2-overlay.md) | 1 | ✅ |
 | 3 — UI компоненты | [phase-3-ui-components.md](phase-3-ui-components.md) | 7–8 | ✅ |
-| 4 — Onboarding | [phase-4-onboarding.md](phase-4-onboarding.md) | 0.5 | ⬜ |
+| 4 — Onboarding | [phase-4-onboarding.md](phase-4-onboarding.md) | 0.5 | ✅ |
 | 5 — Удаление Tauri | [phase-5-remove-tauri.md](phase-5-remove-tauri.md) | 1.5–2 | ⬜ |
 | 6 — Тест и деплой | [phase-6-test-deploy.md](phase-6-test-deploy.md) | 1–2 | ⬜ |
 | **Итого** | | **14–17.5** | |
@@ -82,6 +82,17 @@
 - **Интеграция и архитектура**:
   - Полное разделение `main.rs` на модули: `app.rs`, `managers/`, `ui/sidebar.rs`, `ui/footer.rs`, `ui/widgets/` и `ui/sections/`.
   - Устранены все предупреждения компилятора (`cargo check` и `cargo clippy` выполняются успешно и без предупреждений).
+
+### ✅ Фаза 4 — Onboarding
+
+- Реализован экран приветствия и настройки для первого запуска (Onboarding)
+- **Нативные проверки разрешений**:
+  - macOS: Доступ к микрофону через `AVFoundation` и доступность (Accessibility) через `ApplicationServices`
+  - Windows: Использование WinRT `DeviceAccessInformation` для проверки доступа к микрофону
+- **Динамический интерфейс**: Автоматическое обновление UI без перезагрузки (polling) при выдаче прав в системных настройках
+- Выбор скачиваемой модели с наглядной меткой "⭐ Recommended"
+- Автоматический переход к главному окну после старта загрузки модели
+
 
 ## Что меняется
 

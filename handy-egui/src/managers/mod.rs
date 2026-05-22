@@ -42,6 +42,7 @@ pub struct ModelInfo {
     pub size_gb: f32,
     pub description: String,
     pub is_downloaded: bool,
+    pub is_recommended: bool,
 }
 
 #[derive(Clone, Debug)]

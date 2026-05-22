@@ -11,6 +11,7 @@ pub mod overlay;
 pub mod app;
 pub mod managers;
 pub mod ui;
+pub mod onboarding;
 
 // Configure rust-i18n with locales directory at crate root
 rust_i18n::i18n!("locales", fallback = "en");

@@ -35,6 +35,7 @@ pub struct HandyApp {
     pub ipc_log:            Arc<Mutex<Vec<String>>>,
     pub shortcut_recording: HashMap<String, bool>,
     pub available_update:   Option<String>,
+    pub onboarding_step:    crate::onboarding::OnboardingStep,
 }
 
 pub struct DownloadState {
@@ -99,11 +100,19 @@ impl HandyApp {
             ipc_log,
             shortcut_recording: HashMap::new(),
             available_update: None,
+            onboarding_step: crate::onboarding::OnboardingStep::Checking,
         };
 
-        // If starting hidden, configure the initial tray state
+        // Advance checking phase to actual state right away
+        app.advance_onboarding();
+
+        // If starting hidden, configure the initial tray state, unless onboarding prevents it
         if start_hidden {
-            app.tray.update_state(app.tray_state, app.tray_theme);
+            if app.onboarding_step != crate::onboarding::OnboardingStep::Done {
+                app.window_visible = true; // force window open if onboarding required
+            } else {
+                app.tray.update_state(app.tray_state, app.tray_theme);
+            }
         }
 
         app
@@ -238,6 +247,34 @@ impl HandyApp {
             }
         }
     }
+
+    pub fn advance_onboarding(&mut self) {
+        self.onboarding_step = match self.onboarding_step {
+            crate::onboarding::OnboardingStep::Checking => {
+                crate::onboarding::check_onboarding_status(&*self.model_mgr)
+            }
+            crate::onboarding::OnboardingStep::Permissions => {
+                let models = self.model_mgr.get_models();
+                if models.iter().any(|m| m.is_downloaded) {
+                    crate::onboarding::OnboardingStep::Done
+                } else {
+                    crate::onboarding::OnboardingStep::ModelSelect
+                }
+            }
+            crate::onboarding::OnboardingStep::ModelSelect => crate::onboarding::OnboardingStep::Done,
+            crate::onboarding::OnboardingStep::Done => crate::onboarding::OnboardingStep::Done,
+        };
+
+        if self.onboarding_step == crate::onboarding::OnboardingStep::Done {
+            self.initialize_after_onboarding();
+        }
+    }
+
+    fn initialize_after_onboarding(&mut self) {
+        self.tray.update_state(self.tray_state, self.tray_theme);
+        let _ = self.audio_mgr.get_microphones();
+        let _ = self.audio_mgr.get_output_devices();
+    }
 }
 
 impl eframe::App for HandyApp {
@@ -264,29 +301,40 @@ impl eframe::App for HandyApp {
         if self.window_visible {
             self.apply_custom_style(ctx);
 
-            // SidePanel (Sidebar)
-            egui::SidePanel::left("sidebar_panel")
-                .exact_width(170.0)
-                .resizable(false)
-                .show(ctx, |ui| {
-                    sidebar::render_sidebar(ui, &mut self.active_section);
+            if self.onboarding_step != crate::onboarding::OnboardingStep::Done {
+                // Force reveal if hidden
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    // Let them close to tray, but if they click the tray again it will show onboarding
+                }
+                
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    crate::onboarding::render_onboarding(self, ui, ctx);
                 });
-
-            // TopBottomPanel (Footer)
-            egui::TopBottomPanel::bottom("footer_panel")
-                .exact_height(32.0)
-                .show(ctx, |ui| {
-                    footer::render_footer(ui);
-                });
-
-            // CentralPanel for section contents
-            egui::CentralPanel::default().show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        crate::ui::sections::render_section(ui, self);
+            } else {
+                // SidePanel (Sidebar)
+                egui::SidePanel::left("sidebar_panel")
+                    .exact_width(170.0)
+                    .resizable(false)
+                    .show(ctx, |ui| {
+                        sidebar::render_sidebar(ui, &mut self.active_section);
                     });
-            });
+
+                // TopBottomPanel (Footer)
+                egui::TopBottomPanel::bottom("footer_panel")
+                    .exact_height(32.0)
+                    .show(ctx, |ui| {
+                        footer::render_footer(ui);
+                    });
+
+                // CentralPanel for section contents
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            crate::ui::sections::render_section(ui, self);
+                        });
+                });
+            }
         }
 
         // Draw recording overlay if active
